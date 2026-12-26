@@ -1,45 +1,6 @@
----
-tier: T1.5
-producer: plan
-schema-version: 1
-branch: claude/geniro-fork-dynamic-workflows-criwgf
-timestamp: 2026-06-27T21:06:35Z
-geniro_kind: design-doc
-geniro_schema_version: m5-v4
-task_slug: graphiti-mcp-py
-topic: "Clean-room Python rewrite of the Graphiti MCP server for the Claude CLI, embedding graphiti-core with synchronous writes over Neo4j."
-mode: IDEA
-effort_tier: medium
-lifecycle: approved
-budget:
-  max_files_to_edit: null
-  max_lines_changed: null
-  time_budget: null
-checkpoints:
-  - step_anchor: step-4
-    name: "Engine connects to Neo4j + indices built"
-  - step_anchor: step-9
-    name: "All MCP tools registered"
-  - step_anchor: step-12
-    name: "Tests green (unit + testcontainers)"
-forbidden_actions:
-  - "do NOT reintroduce a background queue / async worker for add_memory — writes MUST be awaited synchronously so errors propagate (this is the whole point of the rewrite)"
-  - "do NOT use OpenAIClient for an OpenAI-compatible/Ollama base_url — use OpenAIGenericClient, or the base_url is ignored (graphiti issue #1116) and writes 401 silently"
-  - "do NOT commit API keys or .env — only .env.example with placeholders"
-  - "do NOT default the embedder to a chat model — it MUST be an embedding model (qwen3-embedding:8b), with EMBEDDER_DIM matching the model"
-approval_required_for:
-  - step-12
-tools_required: ["uv", "docker", "ollama"]
-launch_config:
-  workspace: current-branch
-  deep_mode: false
-  branch_freshness: skip
-  ship_mode: commit-no-push
----
-
-<!-- geniro:design-doc -->
-
 # Geniro Graphiti MCP — Python rewrite for the Claude CLI
+
+Design approved on 2026-06-27, before the first version was built. The README describes the server as it is now.
 
 ## 1. Objective
 
@@ -65,7 +26,14 @@ Build a clean-room Python MCP server that embeds graphiti-core and writes to Neo
 - HTTP / SSE transports — stdio only for v1 (the env-driven transport switch may be added later).
 - FalkorDB backend — Neo4j only for v1.
 - Any separate "graphiti REST service" (architecture B) — the engine is embedded in-process (architecture A).
-- The Geniro plugin wiring (knowledge-retrieval / emit-learning integration) — a downstream consumer, not this repo.
+- Wiring into any particular client — a downstream consumer, not this repo.
+
+### Must not change
+
+- Never reintroduce a background queue or async worker for `add_memory`: writes are awaited so errors reach the caller.
+- Never use `OpenAIClient` for an OpenAI-compatible or Ollama `base_url`: the URL is ignored (graphiti issue #1116). Use `OpenAIGenericClient`.
+- Never commit API keys or `.env`; `.env.example` holds placeholders.
+- Never default the embedder to a chat model; `EMBEDDER_DIM` must match the embedding model.
 
 ## 4. Assumptions
 
@@ -83,19 +51,19 @@ Build a clean-room Python MCP server that embeds graphiti-core and writes to Neo
 
 ## 6. Steps
 
-- [ ] 1. Scaffold the uv+pip project: `pyproject.toml:1` (deps, console script `graphiti-mcp`), `.python-version:1` (3.11), `README.md:1`, `.env.example:1`, `.gitignore:1`. <!-- step-1 -->
-- [ ] 2. Implement `src/graphiti_mcp/config.py:1` — pydantic-settings `Settings` reading `NEO4J_URI/USER/PASSWORD/DATABASE`, `LLM_PROVIDER/LLM_MODEL/LLM_BASE_URL`, `EMBEDDER_PROVIDER/EMBEDDER_MODEL/EMBEDDER_DIM/EMBEDDER_BASE_URL`, `GRAPHITI_GROUP_ID` (default `main`), `SEMAPHORE_LIMIT`. <!-- step-2 -->
-- [ ] 3. Implement `src/graphiti_mcp/providers.py:1` — `build_llm_client()` (OpenAIClient `gpt-5.5` / AnthropicClient / OpenAIGenericClient+base_url for LiteLLM/Ollama) and `build_embedder()` (OpenAIEmbedder default Ollama `qwen3-embedding:8b` dim 4096 / openai / voyage); never OpenAIClient for base_url (#1116). <!-- step-3 -->
-- [ ] 4. Implement `src/graphiti_mcp/engine.py:1` — construct `Graphiti(graph_driver=Neo4jDriver(...), llm_client=..., embedder=...)`; `build_indices_and_constraints()` at startup; `close()` at shutdown; expose a singleton accessor. <!-- step-4 -->
-- [ ] 5. Implement `src/graphiti_mcp/server.py:1` — `FastMCP("graphiti")`, stdio transport, startup/shutdown lifecycle wiring, register all tools, `main()` entrypoint for the console script. <!-- step-5 -->
-- [ ] 6. Implement ingest tools in `src/graphiti_mcp/tools/episodes.py:1` — `add_memory` that AWAITS `graphiti.add_episode(...)` and returns the real success/error (no enqueue-and-return), plus `add_triplet`. Map `EpisodeType` (message/text/json). <!-- step-6 -->
-- [ ] 7. Implement search tools in `src/graphiti_mcp/tools/search.py:1` — `search_nodes` (structured `search_`/SearchResults → nodes) and `search_memory_facts` (`search(...)` → edges, return `.fact`). <!-- step-7 -->
-- [ ] 8. Implement retrieval/deletion tools in `src/graphiti_mcp/tools/graph.py:1` — `get_episodes`, `get_episode_entities`, `get_entity_edge`, `delete_entity_edge`, `delete_episode`. <!-- step-8 -->
-- [ ] 9. Implement admin tools in `src/graphiti_mcp/tools/admin.py:1` — `build_communities`, `summarize_saga`, `clear_graph` (group-scoped, guarded), `get_status` (Neo4j connectivity + resolved provider/embedder/dim — NOT queue depth). <!-- step-9 -->
-- [ ] 10. Implement `src/graphiti_mcp/models.py:1` — pydantic request/response + `SuccessResponse`/`ErrorResponse`/`StatusResponse` and node/fact formatting helpers mirroring upstream `response_types`. <!-- step-10 -->
-- [ ] 11. Add `docker-compose.yml:1` (neo4j:5.26, ports 7474/7687, healthcheck, volume) and finalize `.env.example:1` + `README.md:1` install/run docs (`uv run`/`pipx`, `claude mcp add graphiti-mcp -- graphiti-mcp`). <!-- step-11 -->
-- [ ] 12. Tests: `tests/unit/` mock graphiti-core to assert tool logic + that a write failure propagates as an MCP error (no silent drop); `tests/integration/test_roundtrip.py` uses `testcontainers[neo4j]` for a real add_memory→search round-trip + post-write read-back smoke test. <!-- step-12 -->
-- [ ] 13. Add `.github/workflows/ci.yml:1` — run `uv run pytest` (unit always; integration gated on Docker availability). <!-- step-13 -->
+- [ ] 1. Scaffold the uv+pip project: `pyproject.toml:1` (deps, console script `graphiti-mcp`), `.python-version:1` (3.11), `README.md:1`, `.env.example:1`, `.gitignore:1`.
+- [ ] 2. Implement `src/graphiti_mcp/config.py:1` — pydantic-settings `Settings` reading `NEO4J_URI/USER/PASSWORD/DATABASE`, `LLM_PROVIDER/LLM_MODEL/LLM_BASE_URL`, `EMBEDDER_PROVIDER/EMBEDDER_MODEL/EMBEDDER_DIM/EMBEDDER_BASE_URL`, `GRAPHITI_GROUP_ID` (default `main`), `SEMAPHORE_LIMIT`.
+- [ ] 3. Implement `src/graphiti_mcp/providers.py:1` — `build_llm_client()` (OpenAIClient `gpt-5.5` / AnthropicClient / OpenAIGenericClient+base_url for LiteLLM/Ollama) and `build_embedder()` (OpenAIEmbedder default Ollama `qwen3-embedding:8b` dim 4096 / openai / voyage); never OpenAIClient for base_url (#1116).
+- [ ] 4. Implement `src/graphiti_mcp/engine.py:1` — construct `Graphiti(graph_driver=Neo4jDriver(...), llm_client=..., embedder=...)`; `build_indices_and_constraints()` at startup; `close()` at shutdown; expose a singleton accessor.
+- [ ] 5. Implement `src/graphiti_mcp/server.py:1` — `FastMCP("graphiti")`, stdio transport, startup/shutdown lifecycle wiring, register all tools, `main()` entrypoint for the console script.
+- [ ] 6. Implement ingest tools in `src/graphiti_mcp/tools/episodes.py:1` — `add_memory` that AWAITS `graphiti.add_episode(...)` and returns the real success/error (no enqueue-and-return), plus `add_triplet`. Map `EpisodeType` (message/text/json).
+- [ ] 7. Implement search tools in `src/graphiti_mcp/tools/search.py:1` — `search_nodes` (structured `search_`/SearchResults → nodes) and `search_memory_facts` (`search(...)` → edges, return `.fact`).
+- [ ] 8. Implement retrieval/deletion tools in `src/graphiti_mcp/tools/graph.py:1` — `get_episodes`, `get_episode_entities`, `get_entity_edge`, `delete_entity_edge`, `delete_episode`.
+- [ ] 9. Implement admin tools in `src/graphiti_mcp/tools/admin.py:1` — `build_communities`, `summarize_saga`, `clear_graph` (group-scoped, guarded), `get_status` (Neo4j connectivity + resolved provider/embedder/dim — NOT queue depth).
+- [ ] 10. Implement `src/graphiti_mcp/models.py:1` — pydantic request/response + `SuccessResponse`/`ErrorResponse`/`StatusResponse` and node/fact formatting helpers mirroring upstream `response_types`.
+- [ ] 11. Add `docker-compose.yml:1` (neo4j:5.26, ports 7474/7687, healthcheck, volume) and finalize `.env.example:1` + `README.md:1` install/run docs (`uv run`/`pipx`, `claude mcp add graphiti-mcp -- graphiti-mcp`).
+- [ ] 12. Tests: `tests/unit/` mock graphiti-core to assert tool logic + that a write failure propagates as an MCP error (no silent drop); `tests/integration/test_roundtrip.py` uses `testcontainers[neo4j]` for a real add_memory→search round-trip + post-write read-back smoke test.
+- [ ] 13. Add `.github/workflows/ci.yml:1` — run `uv run pytest` (unit always; integration gated on Docker availability).
 
 ## 7. Tools Required
 
@@ -105,7 +73,7 @@ Build a clean-room Python MCP server that embeds graphiti-core and writes to Neo
 
 ## 8. Approval Points
 
-- step-12 — review the test strategy/coverage (unit error-propagation + testcontainers round-trip) before finalizing, since "no silent drops, with tests" is the core acceptance criterion.
+- Step 12 — review the test strategy/coverage (unit error-propagation + testcontainers round-trip) before finalizing, since "no silent drops, with tests" is the core acceptance criterion.
 
 ## 9. Validation
 
